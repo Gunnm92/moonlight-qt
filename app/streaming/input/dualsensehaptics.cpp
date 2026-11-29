@@ -447,9 +447,9 @@ struct UsbPlayback : Backend {
     }
 
     void play(size_t bufferFrames) {
-        constexpr size_t prebufferFrames = 480;   // 10 ms absorbs packet jitter.
-        constexpr size_t maxFrames = 48 * 40;     // Bound queued playout latency.
-        constexpr auto prebufferTimeout = std::chrono::milliseconds(10);
+        constexpr size_t prebufferFrames = 144;   // 3 ms: wired LAN to a USB DualSense / DS5Dongle (ds5-low-latency).
+        constexpr size_t maxFrames = 48 * 20;     // Bound queued playout latency (20 ms, ds5-low-latency).
+        constexpr auto prebufferTimeout = std::chrono::milliseconds(3);
         std::vector<int16_t> actuatorFifo;
         std::vector<int16_t> speakerFifo;
         actuatorFifo.reserve((maxFrames + ML_HAPTICS_MAX_FRAMES) * 2);
@@ -896,7 +896,7 @@ std::shared_ptr<Backend> openAlsaUsb(SDL_GameController* controller, const char*
         if (snd_pcm_open(&playback->pcm, alsaName.c_str(), SND_PCM_STREAM_PLAYBACK, SND_PCM_NONBLOCK) < 0)
             continue;
         if (snd_pcm_set_params(playback->pcm, SND_PCM_FORMAT_S16, SND_PCM_ACCESS_RW_INTERLEAVED,
-                               4, 48000, 0, 20000) == 0) {
+                               4, 48000, 0, 8000) == 0) {  // 8 ms device buffer (ds5-low-latency)
             // Tell ALSA to start with the first block. Short effects may never
             // fill the entire device buffer.
             snd_pcm_sw_params_t* sw;
