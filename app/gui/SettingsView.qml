@@ -3441,6 +3441,127 @@ FocusScope {
         }
 
         ConsoleSettingsSection {
+            id: dualSenseSettingsGroupBox
+            readonly property int settingsCategory: 2
+            visible: SdlGamepadKeyNavigation.dualSenseConnected && (settingsShell.indexing || settingsShell.category === settingsCategory)
+            width: (parent.width - (parent.leftPadding + parent.rightPadding))
+            padding: Style.px(0, settingsShell.Window.window)
+            title: qsTr("DualSense")
+            font.pixelSize: Style.typeSize("body", settingsShell.Window.window)
+
+            Column {
+                anchors.fill: parent
+                spacing: 0
+
+                ConsoleSettingRow {
+                    width: parent.width
+                    objectName: "dualSenseHapticsRow"
+                    labelItem: ConsoleText {
+                        text: qsTr("Haptics intensity: %1").arg(StreamingPreferences.dualSenseHapticsGainPercent === 0 ?
+                                                                 qsTr("Off") :
+                                                                 "×" + (StreamingPreferences.dualSenseHapticsGainPercent / 100).toFixed(2))
+                    }
+                    editor: ConsoleSlider {
+                        id: dualSenseHapticsSlider
+                        from: 0
+                        to: 15
+                        stepSize: 1
+                        snapMode: Slider.SnapAlways
+                        valueText: ""
+                        // index 0 = off, index k >= 1 = 25 * (k + 1) percent
+                        value: StreamingPreferences.dualSenseHapticsGainPercent === 0 ? 0 :
+                               Math.round(StreamingPreferences.dualSenseHapticsGainPercent / 25) - 1
+
+                        function indexToPercent(k) { return k === 0 ? 0 : 25 * (k + 1) }
+
+                        onMoved: {
+                            StreamingPreferences.dualSenseHapticsGainPercent = indexToPercent(Math.round(value))
+                        }
+                        onSettingsCommitted: function(newValue) {
+                            StreamingPreferences.dualSenseHapticsGainPercent = indexToPercent(Math.round(newValue))
+                        }
+
+                        ToolTip.delay: 1000
+                        ToolTip.timeout: 5000
+                        ToolTip.visible: !settingsShell.desktopPreferences && hovered
+                        ToolTip.text: qsTr("Scales the DualSense HD haptics sent by the game. Off stops them; classic rumble is unchanged. Applied at the next stream.")
+                    }
+                }
+
+                ConsoleSettingRow {
+                    width: parent.width
+                    objectName: "dualSenseSpeakerRow"
+                    labelItem: ConsoleText { text: qsTr("Controller speaker volume") }
+                    editor: AutoResizingComboBox {
+                        id: dualSenseSpeakerComboBox
+                        textRole: "text"
+
+                        Component.onCompleted: {
+                            var saved = StreamingPreferences.dualSenseSpeakerPercent
+                            currentIndex = 0
+                            for (var i = 0; i < dualSenseSpeakerListModel.count; i++) {
+                                if (saved === dualSenseSpeakerListModel.get(i).val) {
+                                    currentIndex = i
+                                    break
+                                }
+                            }
+                            activated(currentIndex)
+                        }
+
+                        model: ListModel {
+                            id: dualSenseSpeakerListModel
+                            ListElement { text: qsTr("Muted"); val: 0 }
+                            ListElement { text: qsTr("25 %"); val: 25 }
+                            ListElement { text: qsTr("50 %"); val: 50 }
+                            ListElement { text: qsTr("75 %"); val: 75 }
+                            ListElement { text: qsTr("100 %"); val: 100 }
+                        }
+
+                        onActivated: {
+                            StreamingPreferences.dualSenseSpeakerPercent = dualSenseSpeakerListModel.get(currentIndex).val
+                        }
+
+                        ToolTip.delay: 1000
+                        ToolTip.timeout: 5000
+                        ToolTip.visible: !settingsShell.desktopPreferences && hovered
+                        ToolTip.text: qsTr("Volume of the game sound played by the DualSense speaker. Applied at the next stream.")
+                    }
+                }
+
+                ConsoleSettingRow {
+                    width: parent.width
+                    objectName: "dualSenseTriggerRow"
+                    labelItem: ConsoleText {
+                        text: qsTr("Adaptive trigger strength: %1").arg(StreamingPreferences.dualSenseTriggerStrengthPercent === 0 ?
+                                                                         qsTr("Off") :
+                                                                         StreamingPreferences.dualSenseTriggerStrengthPercent + " %")
+                    }
+                    editor: ConsoleSlider {
+                        id: dualSenseTriggerSlider
+                        from: 0
+                        to: 150
+                        stepSize: 10
+                        snapMode: Slider.SnapAlways
+                        valueText: ""
+                        value: StreamingPreferences.dualSenseTriggerStrengthPercent
+
+                        onMoved: {
+                            StreamingPreferences.dualSenseTriggerStrengthPercent = Math.round(value)
+                        }
+                        onSettingsCommitted: function(newValue) {
+                            StreamingPreferences.dualSenseTriggerStrengthPercent = Math.round(newValue)
+                        }
+
+                        ToolTip.delay: 1000
+                        ToolTip.timeout: 5000
+                        ToolTip.visible: !settingsShell.desktopPreferences && hovered
+                        ToolTip.text: qsTr("Scales the trigger resistance requested by the game. Off disables adaptive triggers. Applied at the next stream.")
+                    }
+                }
+            }
+        }
+
+        ConsoleSettingsSection {
             id: advancedSettingsGroupBox
             readonly property int settingsCategory: 6
             visible: settingsShell.indexing || settingsShell.category === settingsCategory

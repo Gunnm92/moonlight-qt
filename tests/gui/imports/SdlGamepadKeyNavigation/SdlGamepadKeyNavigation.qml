@@ -5,6 +5,7 @@ import QtQml 2.2
 QtObject {
     property bool uiNavMode: true
     property string inputMethod: "keyboard"
+    property bool dualSenseConnected: false
     function currentUiNavMode() { return uiNavMode }
     function setUiNavMode(enabled) { uiNavMode = enabled }
 }
