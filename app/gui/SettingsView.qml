@@ -3443,7 +3443,7 @@ FocusScope {
         ConsoleSettingsSection {
             id: dualSenseSettingsGroupBox
             readonly property int settingsCategory: 2
-            visible: SdlGamepadKeyNavigation.dualSenseConnected && (settingsShell.indexing || settingsShell.category === settingsCategory)
+            visible: (settingsShell.indexing || settingsShell.category === settingsCategory)
             width: (parent.width - (parent.leftPadding + parent.rightPadding))
             padding: Style.px(0, settingsShell.Window.window)
             title: qsTr("DualSense")
@@ -3463,6 +3463,7 @@ FocusScope {
                     }
                     editor: ConsoleSlider {
                         id: dualSenseHapticsSlider
+                        enabled: SdlGamepadKeyNavigation.dualSenseConnected
                         from: 0
                         to: 15
                         stepSize: 1
@@ -3491,34 +3492,26 @@ FocusScope {
                 ConsoleSettingRow {
                     width: parent.width
                     objectName: "dualSenseSpeakerRow"
-                    labelItem: ConsoleText { text: qsTr("Controller speaker volume") }
-                    editor: AutoResizingComboBox {
-                        id: dualSenseSpeakerComboBox
-                        textRole: "text"
+                    labelItem: ConsoleText {
+                        text: qsTr("Controller speaker volume: %1").arg(StreamingPreferences.dualSenseSpeakerPercent === 0 ?
+                                                                         qsTr("Muted") :
+                                                                         StreamingPreferences.dualSenseSpeakerPercent + " %")
+                    }
+                    editor: ConsoleSlider {
+                        id: dualSenseSpeakerSlider
+                        enabled: SdlGamepadKeyNavigation.dualSenseConnected
+                        from: 0
+                        to: 100
+                        stepSize: 25
+                        snapMode: Slider.SnapAlways
+                        valueText: ""
+                        value: StreamingPreferences.dualSenseSpeakerPercent
 
-                        Component.onCompleted: {
-                            var saved = StreamingPreferences.dualSenseSpeakerPercent
-                            currentIndex = 0
-                            for (var i = 0; i < dualSenseSpeakerListModel.count; i++) {
-                                if (saved === dualSenseSpeakerListModel.get(i).val) {
-                                    currentIndex = i
-                                    break
-                                }
-                            }
-                            activated(currentIndex)
+                        onMoved: {
+                            StreamingPreferences.dualSenseSpeakerPercent = Math.round(value)
                         }
-
-                        model: ListModel {
-                            id: dualSenseSpeakerListModel
-                            ListElement { text: qsTr("Muted"); val: 0 }
-                            ListElement { text: qsTr("25 %"); val: 25 }
-                            ListElement { text: qsTr("50 %"); val: 50 }
-                            ListElement { text: qsTr("75 %"); val: 75 }
-                            ListElement { text: qsTr("100 %"); val: 100 }
-                        }
-
-                        onActivated: {
-                            StreamingPreferences.dualSenseSpeakerPercent = dualSenseSpeakerListModel.get(currentIndex).val
+                        onSettingsCommitted: function(newValue) {
+                            StreamingPreferences.dualSenseSpeakerPercent = Math.round(newValue)
                         }
 
                         ToolTip.delay: 1000
@@ -3538,6 +3531,7 @@ FocusScope {
                     }
                     editor: ConsoleSlider {
                         id: dualSenseTriggerSlider
+                        enabled: SdlGamepadKeyNavigation.dualSenseConnected
                         from: 0
                         to: 150
                         stepSize: 10
