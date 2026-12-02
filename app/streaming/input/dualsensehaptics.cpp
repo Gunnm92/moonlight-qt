@@ -460,8 +460,11 @@ struct UsbPlayback : Backend {
         // Keep the endpoint running on silence for a while after the last
         // effect (ds5-low-latency): once the device drains and stops, the next
         // effect restarts USB audio, the DS5Dongle and its Bluetooth link, and
-        // short effects are lost in that restart. Only ~2 ms of silence is kept
-        // queued, so a new effect waits at most that long behind it.
+        // short effects are lost in that restart. Only ~2 ms is kept queued, so
+        // a new effect waits at most that long behind it. The keep-alive is not
+        // pure silence: the DS5Dongle queues up all-zero blocks and later plays
+        // effects in uneven bursts; an alternating ±1 LSB on the actuator
+        // channels (inaudible, far below what they can render) keeps it regular.
         constexpr auto keepAliveHold = std::chrono::seconds(5);
         constexpr long keepAliveFrames = 96;
         std::vector<int16_t> actuatorFifo;
@@ -485,6 +488,7 @@ struct UsbPlayback : Backend {
         auto speakerStartBy = Clock::now();
         auto speakerLastPacket = Clock::time_point{};
         auto holdUntil = Clock::time_point{};
+        bool ditherPhase = false;
         std::unique_lock<std::mutex> lock(mutex);
         while (!stopped && !failed) {
             // Reconnect can rotate a retained endpoint without recreating this
@@ -630,6 +634,12 @@ struct UsbPlayback : Backend {
                   const size_t frames = std::min({size_t(keepAliveFrames - queued),
                                                   size_t(available), bufferFrames});
                   std::fill_n(outputFrame.begin(), frames * 4, 0.0f);
+                  // Channels 3-4 are the actuators (MlSpeakerPcmRouteFourChannel).
+                  for (size_t f = 0; f < frames; ++f) {
+                    const float lsb = (ditherPhase ? 1.0f : -1.0f) / 32768.0f;
+                    outputFrame[f * 4 + 2] = outputFrame[f * 4 + 3] = lsb;
+                    ditherPhase = !ditherPhase;
+                  }
                   if (frames && renderFrames(outputFrame.data(), frames) < 0) return false;
                 }
               }
