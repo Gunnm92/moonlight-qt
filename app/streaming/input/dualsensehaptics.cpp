@@ -512,12 +512,14 @@ struct UsbPlayback : Backend {
                 lock.lock();
                 active = true; started = false;
                 waveformMode = true;
-                startBy = Clock::now() + prebufferTimeout;
+                // No prebuffer while the keep-alive runs the device: its queued
+                // samples already absorb network jitter (ds5-low-latency).
+                startBy = Clock::now() < holdUntil ? Clock::now() : Clock::now() + prebufferTimeout;
             }
             if (!speakerActive && !speakerQueue.empty()) {
               speakerActive = true;
               speakerStarted = false;
-              speakerStartBy = Clock::now() + prebufferTimeout;
+              speakerStartBy = Clock::now() < holdUntil ? Clock::now() : Clock::now() + prebufferTimeout;
             }
             const auto now = Clock::now();
             while (!queue.empty()) {
