@@ -440,6 +440,12 @@ struct UsbPlayback : Backend {
     bool speakerOutputReady() const override { return true; }
     bool dropIdleSpeakerSilence() const override { return true; }
     virtual long availableFrames() = 0;
+    // Device buffer size in frames, for the keep-alive below; 0 disables it.
+    virtual long deviceBufferFrames() { return 0; }
+    // Device period in frames: ALSA moves its pointer one period at a time.
+    virtual long devicePeriodFrames() { return 0; }
+    // Restarts the endpoint after an output error; false when it cannot.
+    virtual bool restartDevice() { return false; }
     virtual long renderFrames(const float* samples, size_t frames) = 0;
     virtual bool waitForDevice(bool active) = 0;
 
@@ -450,9 +456,21 @@ struct UsbPlayback : Backend {
     }
 
     void play(size_t bufferFrames) {
-        constexpr size_t prebufferFrames = 480;   // 10 ms absorbs packet jitter.
-        constexpr size_t maxFrames = 48 * 40;     // Bound queued playout latency.
-        constexpr auto prebufferTimeout = std::chrono::milliseconds(10);
+        constexpr size_t prebufferFrames = 144;   // 3 ms: wired LAN to a USB DualSense / DS5Dongle.
+        constexpr size_t maxFrames = 48 * 20;     // Bound queued playout latency (20 ms).
+        constexpr auto prebufferTimeout = std::chrono::milliseconds(3);
+        // Keep the endpoint running on silence for a while after the last
+        // effect: once the device drains and stops, the next
+        // effect restarts USB audio, the DS5Dongle and its Bluetooth link, and
+        // short effects are lost in that restart. Only ~3 ms is kept queued, so
+        // a new effect waits at most that long behind it. The keep-alive is not
+        // pure silence: the DS5Dongle queues up all-zero blocks and later plays
+        // effects in uneven bursts; an alternating ±1 LSB on the actuator
+        // channels (inaudible, far below what they can render) keeps it regular.
+        constexpr auto keepAliveHold = std::chrono::seconds(5);
+        // One device period plus 1 ms: the device pointer moves a whole period
+        // at a time, so less than that underruns between two 1 ms wake-ups.
+        const long keepAliveFrames = std::max<long>(96, devicePeriodFrames() + 48);
         std::vector<int16_t> actuatorFifo;
         std::vector<int16_t> speakerFifo;
         actuatorFifo.reserve((maxFrames + ML_HAPTICS_MAX_FRAMES) * 2);
@@ -473,6 +491,8 @@ struct UsbPlayback : Backend {
         bool speakerStarted = false;
         auto speakerStartBy = Clock::now();
         auto speakerLastPacket = Clock::time_point{};
+        auto holdUntil = Clock::time_point{};
+        bool ditherPhase = false;
         std::unique_lock<std::mutex> lock(mutex);
         while (!stopped && !failed) {
             // Reconnect can rotate a retained endpoint without recreating this
@@ -492,12 +512,14 @@ struct UsbPlayback : Backend {
                 lock.lock();
                 active = true; started = false;
                 waveformMode = true;
-                startBy = Clock::now() + prebufferTimeout;
+                // No prebuffer while the keep-alive runs the device: its queued
+                // samples already absorb network jitter.
+                startBy = Clock::now() < holdUntil ? Clock::now() : Clock::now() + prebufferTimeout;
             }
             if (!speakerActive && !speakerQueue.empty()) {
               speakerActive = true;
               speakerStarted = false;
-              speakerStartBy = Clock::now() + prebufferTimeout;
+              speakerStartBy = Clock::now() < holdUntil ? Clock::now() : Clock::now() + prebufferTimeout;
             }
             const auto now = Clock::now();
             while (!queue.empty()) {
@@ -565,6 +587,10 @@ struct UsbPlayback : Backend {
               haveSpeakerPosition = false;
             }
             speakerMode = speakerActive;
+            if (active || speakerActive) holdUntil = now + keepAliveHold;
+            // Also while an effect prebuffers, or between its packets: the
+            // silence top-up only runs when there is nothing else to write.
+            const bool keepAlive = now < holdUntil;
             lock.unlock();
 
             if (active && !started &&
@@ -605,13 +631,50 @@ struct UsbPlayback : Backend {
                     actuatorFifo.erase(actuatorFifo.begin(), actuatorFifo.begin() +
                                         std::min(actuatorSamples, size_t(submitted) * 2));
                 }
+              } else if (keepAlive) {
+                const long buffer = deviceBufferFrames();
+                const auto available = availableFrames();
+                if (available < 0) return false;
+                const long queued = buffer - available;
+                if (buffer > 0 && queued < keepAliveFrames) {
+                  const size_t frames = std::min({size_t(keepAliveFrames - queued),
+                                                  size_t(available), bufferFrames});
+                  std::fill_n(outputFrame.begin(), frames * 4, 0.0f);
+                  // Channels 3-4 are the actuators (MlSpeakerPcmRouteFourChannel).
+                  for (size_t f = 0; f < frames; ++f) {
+                    const float lsb = (ditherPhase ? 1.0f : -1.0f) / 32768.0f;
+                    outputFrame[f * 4 + 2] = outputFrame[f * 4 + 3] = lsb;
+                    ditherPhase = !ditherPhase;
+                  }
+                  if (frames && renderFrames(outputFrame.data(), frames) < 0) return false;
+                }
               }
               return true;
             });
             // While active, also wake for engine periods and idle/prebuffer
             // deadlines. Idle workers sleep until a packet or stop request.
-            const bool ready = success && waitForDevice(active || speakerActive);
+            const bool ready = success && waitForDevice(active || speakerActive || keepAlive);
             lock.lock();
+            if (!ready && !stopped) {
+                // Restart the endpoint instead of giving up until the controller
+                // reconnects: an XRUN that ALSA could not
+                // recover used to leave the card open and silent.
+                lock.unlock();
+                const bool restarted = restartDevice();
+                lock.lock();
+                if (restarted) {
+                    SDL_LogWarn(SDL_LOG_CATEGORY_INPUT, "DualSense waveform output restarted after an error");
+                    actuatorFifo.clear();
+                    speakerFifo.clear();
+                    active = started = false;
+                    haveSequence = false;
+                    speakerActive = speakerStarted = false;
+                    haveSpeakerPosition = false;
+                    holdUntil = {};
+                    waveformMode = false;
+                    continue;
+                }
+            }
             failed = !ready;
         }
         queue.clear();
@@ -837,10 +900,28 @@ struct AlsaPlayback final : UsbPlayback {
         event.notify_one();
     }
 
+    snd_pcm_uframes_t bufferSize = 0;
+
+    snd_pcm_uframes_t periodSize = 0;
+
+    long deviceBufferFrames() override { return long(bufferSize); }
+    long devicePeriodFrames() override { return long(periodSize); }
+
+    bool restartDevice() override {
+        // A few attempts: the dongle may be re-enumerating.
+        for (int attempt = 0; attempt < 5; ++attempt) {
+            snd_pcm_drop(pcm);
+            if (snd_pcm_prepare(pcm) == 0) return true;
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        }
+        return false;
+    }
+
     bool waitForDevice(bool active) override {
         std::unique_lock<std::mutex> lock(eventMutex);
         if (active)
-            event.wait_for(lock, std::chrono::milliseconds(5), [&] { return signaled; });
+            // 1 ms: the keep-alive holds only a period plus 1 ms in the device.
+            event.wait_for(lock, std::chrono::milliseconds(1), [&] { return signaled; });
         else
             event.wait(lock, [&] { return signaled; });
         signaled = false;
@@ -851,6 +932,11 @@ struct AlsaPlayback final : UsbPlayback {
         if (result == -EAGAIN || result == -EINTR) return 0;
         // A short effect can drain completely before the next one begins.
         if (result == -EPIPE && snd_pcm_prepare(pcm) == 0) return 0;
+        if (result == -ESTRPIPE) {
+            while (snd_pcm_resume(pcm) == -EAGAIN)
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            if (snd_pcm_prepare(pcm) == 0) return 0;
+        }
         return result;
     }
 
@@ -899,7 +985,7 @@ std::shared_ptr<Backend> openAlsaUsb(SDL_GameController* controller, const char*
         if (snd_pcm_open(&playback->pcm, alsaName.c_str(), SND_PCM_STREAM_PLAYBACK, SND_PCM_NONBLOCK) < 0)
             continue;
         if (snd_pcm_set_params(playback->pcm, SND_PCM_FORMAT_S16, SND_PCM_ACCESS_RW_INTERLEAVED,
-                               4, 48000, 0, 20000) == 0) {
+                               4, 48000, 0, 8000) == 0) {  // 8 ms device buffer
             // Tell ALSA to start with the first block. Short effects may never
             // fill the entire device buffer.
             snd_pcm_sw_params_t* sw;
@@ -907,6 +993,7 @@ std::shared_ptr<Backend> openAlsaUsb(SDL_GameController* controller, const char*
             if (snd_pcm_sw_params_current(playback->pcm, sw) == 0 &&
                 snd_pcm_sw_params_set_start_threshold(playback->pcm, sw, 1) == 0 &&
                 snd_pcm_sw_params(playback->pcm, sw) == 0) {
+                snd_pcm_get_params(playback->pcm, &playback->bufferSize, &playback->periodSize);
                 playback->controller = controller;
                 playback->worker = std::thread([p = playback.get()] { p->play(ML_SPEAKER_PCM_MAX_FRAMES); SDL_TLSCleanup(); });
                 return playback;
